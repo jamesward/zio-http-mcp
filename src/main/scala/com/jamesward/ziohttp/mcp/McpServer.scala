@@ -1060,7 +1060,13 @@ final class McpServer[-R] private (
     val work = (taskId: TaskId) =>
       tasks.context(taskId, principal, pathParams, capabilities, policy.pollInterval)
         .flatMap(ctx => tool.callWithContext(callParams.arguments, ctx))
-    tasks.launch(policy, McpTaskOwner.of(principal), work, callToolResultJson)
+    // Tasks are modern-only, so the stored result is a modern `CallToolResult`,
+    // with its `resultType` (clients such as Kiro CLI reject a `tasks/get`
+    // result without it).
+    val encode = (result: CallToolResult) =>
+      val json = callToolResultJson(result)
+      json.asObject.fold(json)(ModernEnvelope.completeType)
+    tasks.launch(policy, McpTaskOwner.of(principal), work, encode)
       .tap((task, _) => ZIO.logAnnotate(
         LogAnnotation("tool", tool.name.value),
         LogAnnotation("taskId", task.taskId.value),
