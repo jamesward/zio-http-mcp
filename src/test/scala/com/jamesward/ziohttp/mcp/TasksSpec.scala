@@ -483,6 +483,7 @@ object TasksSpec extends ZIOSpecDefault:
             str(task, "taskId").contains(tid),
             str(task, "status").contains("completed"),
             resultText(task).contains("quick done"),
+            task.get("result").flatMap(_.asObject).flatMap(str(_, "resultType")).contains("complete"),
           )
         ,
         test("a tool error is completed with isError, not failed"):

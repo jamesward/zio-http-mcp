@@ -51,6 +51,12 @@ object ModernEnvelope:
         val withTtl = putIfAbsent(withMeta, "ttlMs", Json.Num(ttl.milliseconds))
         putIfAbsent(withTtl, "cacheScope", Json.Str(scope.wire))
 
+  /** Stamp `resultType: "complete"` on a result nested in another message, such
+    * as a completed task's `result` (a `CallToolResult`, whose `resultType` the
+    * modern schema requires), without the `_meta` the top-level envelope adds. */
+  def completeType(result: Json.Obj): Json.Obj =
+    putIfAbsent(result, "resultType", Json.Str(ResultTypeComplete))
+
   /** Build an extension result envelope whose protocol-owned fields cannot be
     * supplied or overridden by the extension handler. */
   private[mcp] def completeServerOwned(
