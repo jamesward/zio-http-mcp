@@ -16,7 +16,7 @@ scalacOptions ++= Seq(
   "-release", "17",
 )
 
-val zioVersion = "2.1.27"
+val zioVersion = "2.1.28"
 
 libraryDependencies ++= Seq(
   "dev.zio" %% "zio"                   % zioVersion,
@@ -28,7 +28,7 @@ libraryDependencies ++= Seq(
   // Circuit breaker (suspending a failing webhook endpoint) and bulkhead (bounding outbound POSTs).
   "nl.vroste" %% "rezilience"          % "0.10.6",
 
-  "com.guizmaii" %% "scala-nimbus-jose-jwt-zio" % "4.2.1",
+  "com.guizmaii" %% "scala-nimbus-jose-jwt-zio" % "4.2.3",
 
   // YAML 1.2 parser for SKILL.md frontmatter in McpSkillsJars.
   "org.snakeyaml" % "snakeyaml-engine" % "3.2",
@@ -41,8 +41,8 @@ libraryDependencies ++= Seq(
 
   "org.testcontainers" % "testcontainers" % "2.0.5" % Test,
 
-  "io.modelcontextprotocol.sdk" % "mcp-core"           % "2.2.0" % Test,
-  "io.modelcontextprotocol.sdk" % "mcp-json-jackson2"  % "2.2.0" % Test,
+  "io.modelcontextprotocol.sdk" % "mcp-core"           % "2.2.1" % Test,
+  "io.modelcontextprotocol.sdk" % "mcp-json-jackson2"  % "2.2.1" % Test,
 
   // kpavlov/tachyon — a standalone pure-Java MCP server runtime, used as a
   // third-party interop target for cross-version negotiation tests.
@@ -122,4 +122,4 @@ ThisBuild / versionScheme := Some("semver-spec")
 // SkillsJars: extract agent Skills with `./sbta extractSkillsJars`
 skillsJarsOutputDir := Some(file(".kiro/skills"))
 
-libraryDependencies += "com.jamesward" % "skills" % "0.0.31" % Skills
+libraryDependencies += "com.jamesward" % "skills" % "0.0.33" % Skills
