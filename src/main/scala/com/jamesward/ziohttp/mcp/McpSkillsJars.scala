@@ -11,7 +11,7 @@ import java.nio.file.{FileSystemAlreadyExistsException, FileSystems, Files, Path
 import java.security.MessageDigest
 import java.util.Base64
 import scala.jdk.CollectionConverters.*
-import scala.util.Try
+import scala.util.{Try, Using}
 
 /** A skill found on the classpath that could not be served, with the reason it was skipped. */
 final case class McpSkillsJarsSkipped(path: String, reason: String)
@@ -122,10 +122,7 @@ object McpSkillsJars:
    * appears in more than one classpath entry, the first one wins, as with `getResource`.
    */
   def load(classLoader: ClassLoader): Task[McpSkillsJars] =
-    for
-      paths  <- ZIO.attemptBlocking(scan(classLoader))
-      loaded <- fromPaths(paths)
-    yield loaded
+    ZIO.attemptBlocking(Using.Manager(use => build(scan(use, classLoader))).get).flatMap(fromBuilt)
 
   /**
    * Load every skill under `META-INF/skills/` in `entries`: jar files, or directories laid
@@ -134,10 +131,10 @@ object McpSkillsJars:
    * entry is found too. When the same path is in more than one entry, the first one wins.
    */
   def load(entries: Chunk[Path]): Task[McpSkillsJars] =
-    ZIO.attemptBlocking(scan(entries)).flatMap(fromPaths)
+    ZIO.attemptBlocking(Using.Manager(use => build(scan(use, entries))).get).flatMap(fromBuilt)
 
-  private def fromPaths(paths: Map[String, Array[Byte]]): UIO[McpSkillsJars] =
-    val (skills, skipped) = build(paths)
+  private def fromBuilt(built: (Chunk[LoadedSkill], Chunk[McpSkillsJarsSkipped])): UIO[McpSkillsJars] =
+    val (skills, skipped) = built
     ZIO.foreachDiscard(skipped)(skip => ZIO.logWarning(s"Skipping SkillsJar skill ${skip.path}: ${skip.reason}"))
       .as(new McpSkillsJars(skills, skipped))
 
@@ -152,24 +149,46 @@ object McpSkillsJars:
 
   // --- classpath scanning ---
 
-  /** Paths relative to `META-INF/skills/`, mapped to their bytes, in sorted order. */
-  private def scan(classLoader: ClassLoader): Map[String, Array[Byte]] =
-    val found = scala.collection.mutable.LinkedHashMap.empty[String, Array[Byte]]
-    def add(path: String, read: => Array[Byte]): Unit =
-      if path.nonEmpty && !found.contains(path) then found.update(path, read)
+  /**
+   * A file under `META-INF/skills/`, read only when its skill is assembled and never past `limit`
+   * bytes (a jar's declared entry sizes aren't trusted), so a skill over the static-entry limits is
+   * skipped without being read into memory.
+   */
+  private trait Content:
+    /** The file's bytes, or `None` when it is larger than `limit`. */
+    def read(limit: Long): Option[Array[Byte]]
+
+  private object Content:
+    def apply(open: => java.io.InputStream): Content = new Content:
+      def read(limit: Long): Option[Array[Byte]] =
+        val in = open
+        try
+          val bytes = in.readNBytes(math.min(limit, Int.MaxValue - 16L).toInt + 1)
+          Option.when(bytes.length <= limit)(bytes)
+        finally in.close()
+
+  /** Paths relative to `META-INF/skills/`, mapped to their contents; the jars stay open until `use` closes. */
+  private def scan(use: Using.Manager, classLoader: ClassLoader): Map[String, Content] =
+    val found = scala.collection.mutable.LinkedHashMap.empty[String, Content]
+    def add(path: String, content: => Content): Unit =
+      if path.nonEmpty && !found.contains(path) then found.update(path, content)
+
+    def walk(root: Path): Unit =
+      val stream = Files.walk(root)
+      try
+        stream.iterator().asScala.filter(Files.isRegularFile(_)).foreach: file =>
+          add(relativePath(root, file), Content(Files.newInputStream(file)))
+      finally stream.close()
 
     classLoader.getResources(ResourcePrefix.stripSuffix("/")).asScala.foreach: url =>
       url.getProtocol match
         case "jar" =>
           val connection = url.openConnection().asInstanceOf[JarURLConnection]
           connection.setUseCaches(false)
-          val jar = connection.getJarFile
-          try
-            jar.entries().asScala
-              .filter(entry => !entry.isDirectory && entry.getName.startsWith(ResourcePrefix))
-              .foreach: entry =>
-                add(entry.getName.stripPrefix(ResourcePrefix), jar.getInputStream(entry).readAllBytes())
-          finally jar.close()
+          val jar = use(connection.getJarFile)
+          jar.entries().asScala
+            .filter(entry => !entry.isDirectory && entry.getName.startsWith(ResourcePrefix))
+            .foreach(entry => add(entry.getName.stripPrefix(ResourcePrefix), Content(jar.getInputStream(entry))))
         case "file" =>
           walk(Paths.get(url.toURI))
         case "resource" =>
@@ -182,20 +201,13 @@ object McpSkillsJars:
           walk(Paths.get(uri))
         case _ => ()
 
-    def walk(root: Path): Unit =
-      val stream = Files.walk(root)
-      try
-        stream.iterator().asScala.filter(Files.isRegularFile(_)).foreach: file =>
-          add(relativePath(root, file), Files.readAllBytes(file))
-      finally stream.close()
-
     found.toMap
 
-  /** Paths relative to `META-INF/skills/` in jar files and classpath directories, mapped to their bytes. */
-  private def scan(entries: Chunk[Path]): Map[String, Array[Byte]] =
-    val found = scala.collection.mutable.LinkedHashMap.empty[String, Array[Byte]]
-    def add(path: String, read: => Array[Byte]): Unit =
-      if path.nonEmpty && !found.contains(path) then found.update(path, read)
+  /** Paths relative to `META-INF/skills/` in jar files and classpath directories, mapped to their contents. */
+  private def scan(use: Using.Manager, entries: Chunk[Path]): Map[String, Content] =
+    val found = scala.collection.mutable.LinkedHashMap.empty[String, Content]
+    def add(path: String, content: => Content): Unit =
+      if path.nonEmpty && !found.contains(path) then found.update(path, content)
 
     entries.foreach: entry =>
       if Files.isDirectory(entry) then
@@ -204,15 +216,13 @@ object McpSkillsJars:
           val stream = Files.walk(root)
           try
             stream.iterator().asScala.filter(Files.isRegularFile(_)).foreach: file =>
-              add(relativePath(root, file), Files.readAllBytes(file))
+              add(relativePath(root, file), Content(Files.newInputStream(file)))
           finally stream.close()
       else if Files.isRegularFile(entry) then
-        val jar = java.util.jar.JarFile(entry.toFile)
-        try
-          jar.entries().asScala
-            .filter(e => !e.isDirectory && e.getName.startsWith(ResourcePrefix))
-            .foreach(e => add(e.getName.stripPrefix(ResourcePrefix), jar.getInputStream(e).readAllBytes()))
-        finally jar.close()
+        val jar = use(java.util.jar.JarFile(entry.toFile))
+        jar.entries().asScala
+          .filter(e => !e.isDirectory && e.getName.startsWith(ResourcePrefix))
+          .foreach(e => add(e.getName.stripPrefix(ResourcePrefix), Content(jar.getInputStream(e))))
 
     found.toMap
 
@@ -221,7 +231,7 @@ object McpSkillsJars:
 
   // --- skill assembly ---
 
-  private def build(paths: Map[String, Array[Byte]]): (Chunk[LoadedSkill], Chunk[McpSkillsJarsSkipped]) =
+  private def build(paths: Map[String, Content]): (Chunk[LoadedSkill], Chunk[McpSkillsJarsSkipped]) =
     val roots = Chunk.fromIterable(paths.keys)
       .filter(path => path.endsWith("/" + SkillFileName))
       .map(_.stripSuffix("/" + SkillFileName))
@@ -238,19 +248,32 @@ object McpSkillsJars:
   private def loadSkill(
     root: String,
     ownedPaths: Chunk[String],
-    bytes: Map[String, Array[Byte]],
+    contents: Map[String, Content],
   ): Either[McpSkillsJarsSkipped, LoadedSkill] =
     val manifestPath = s"$root/$SkillFileName"
     def skip(reason: String) = McpSkillsJarsSkipped(ResourcePrefix + manifestPath, reason)
 
     // SKILL.md first, then the rest in path order.
     val ordered = ownedPaths.filter(_ == manifestPath) ++ ownedPaths.filterNot(_ == manifestPath)
-    val files = ordered.map: path =>
-      SkillFile(uriFor(path), path, mimeTypeOf(path), bytes(path))
+
+    // Read the files within the static-entry limits, checked before reading rather than after, so a
+    // skill over them is never in memory whole.
+    val read: Either[McpSkillsJarsSkipped, Chunk[SkillFile]] =
+      if ordered.size > McpSkillEntry.MaximumResources then
+        Left(skip(McpSkillEntryError.TooManyResources(ordered.size, McpSkillEntry.MaximumResources).toString))
+      else
+        ordered.foldLeft[Either[McpSkillsJarsSkipped, (Chunk[SkillFile], Long)]](Right((Chunk.empty, McpSkillEntry.MaximumTotalBytes))):
+          case (Right((files, remaining)), path) =>
+            contents(path).read(remaining) match
+              case Some(bytes) => Right((files :+ SkillFile(uriFor(path), path, mimeTypeOf(path), bytes), remaining - bytes.length))
+              case None => Left(skip(s"Files larger than ${McpSkillEntry.MaximumTotalBytes} bytes in total"))
+          case (left, _) => left
+        .map(_._1)
 
     for
+      files       <- read
       uri         <- McpSkillUri.parse(uriFor(manifestPath)).left.map(error => skip(error.toString))
-      manifest     = new String(bytes(manifestPath), StandardCharsets.UTF_8)
+      manifest     = new String(files.head.bytes, StandardCharsets.UTF_8)
       frontmatter <- parseFrontmatter(manifest).left.map(skip)
       resources   <- files.foldLeft[Either[McpSkillsJarsSkipped, Chunk[McpSkillResource]]](Right(Chunk.empty)):
                        case (Right(acc), file) => resourceOf(file).left.map(skip).map(acc :+ _)
@@ -296,20 +319,44 @@ object McpSkillsJars:
   private def sha256(bytes: Array[Byte]): String =
     "sha256:" + MessageDigest.getInstance("SHA-256").digest(bytes).map(b => f"${b & 0xff}%02x").mkString
 
+  /**
+   * The largest frontmatter parsed. snakeyaml-engine recurses once per level of nesting and has no
+   * limit of its own: about 1,000 levels (2 KB of `[`) overflow the stack, and a StackOverflowError
+   * stops a ZIO app. The size and flow nesting (`[` and `{`) are limited, and an overflow anyway
+   * (compact block sequences, `- - - x`, nest two characters a level) is caught where the parser
+   * runs, as an invalid frontmatter.
+   */
+  val MaximumFrontmatterChars: Int = 64 * 1024
+  val MaximumFrontmatterFlowDepth: Int = 64
+
+  private def flowDepth(yaml: String): Int =
+    yaml.foldLeft((0, 0)):
+      case ((depth, max), '[' | '{') => (depth + 1, math.max(max, depth + 1))
+      case ((depth, max), ']' | '}') => (math.max(depth - 1, 0), max)
+      case (acc, _)                  => acc
+    ._2
+
   /** Parse the YAML frontmatter delimited by `---` lines at the top of a SKILL.md. */
   private[mcp] def parseFrontmatter(markdown: String): Either[String, Json.Obj] =
     val lines = markdown.stripPrefix("﻿").linesIterator.toList
     lines match
       case first :: rest if first.trim == "---" =>
         val body = rest.takeWhile(_.trim != "---")
+        val yaml = body.mkString("\n")
         if body.length == rest.length then Left("Unterminated SKILL.md frontmatter")
+        else if yaml.length > MaximumFrontmatterChars then Left(s"SKILL.md frontmatter is longer than $MaximumFrontmatterChars characters")
+        else if flowDepth(yaml) > MaximumFrontmatterFlowDepth then Left(s"SKILL.md frontmatter is nested more than $MaximumFrontmatterFlowDepth levels")
         else
-          Try(new Load(LoadSettings.builder().build()).loadFromString(body.mkString("\n"))).toEither
+          loadYaml(yaml)
             .left.map(error => s"Invalid SKILL.md frontmatter: ${error.getMessage}")
             .flatMap:
               case map: java.util.Map[?, ?] => yamlToJson(map).asObject.toRight("SKILL.md frontmatter must be a mapping")
               case _                        => Left("SKILL.md frontmatter must be a mapping")
       case _ => Left("SKILL.md has no frontmatter")
+
+  private def loadYaml(yaml: String): Either[Throwable, Any] =
+    try Try(new Load(LoadSettings.builder().build()).loadFromString(yaml)).toEither
+    catch case error: StackOverflowError => Left(RuntimeException("nested too deeply", error))
 
   private def yamlToJson(value: Any): Json = Option(value.asInstanceOf[AnyRef]).fold(Json.Null):
     case s: String                 => Json.Str(s)

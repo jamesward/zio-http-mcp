@@ -271,6 +271,48 @@ object McpSkillsJarsSpec extends ZIOSpecDefault:
             jars.entries.map(_.uri.value).toSet == Set("skill://acme/jarred/SKILL.md", "skill://acme/listed/SKILL.md")
           )
       ,
+      test("a skill whose files are over the static-entry limits is skipped without reading them whole"):
+        ZIO.scoped:
+          for
+            base <- ZIO.acquireRelease(ZIO.attemptBlocking(Files.createTempDirectory("skillsjars-large")))(dir =>
+                      ZIO.attemptBlocking(
+                        Files.walk(dir).sorted(java.util.Comparator.reverseOrder()).forEach(Files.delete(_))
+                      ).orDie
+                    )
+            // zeros compress to almost nothing: a small jar whose entries inflate past the limit
+            jar  <- ZIO.attemptBlocking {
+                      val file = base.resolve("zeros.jar")
+                      scala.util.Using.resource(java.util.jar.JarOutputStream(Files.newOutputStream(file))) { out =>
+                        out.putNextEntry(java.util.jar.JarEntry("META-INF/skills/acme/zeros/SKILL.md"))
+                        out.write("---\nname: zeros\ndescription: Big.\n---\n".getBytes(StandardCharsets.UTF_8))
+                        out.closeEntry()
+                        out.putNextEntry(java.util.jar.JarEntry("META-INF/skills/acme/zeros/zeros.bin"))
+                        val block = new Array[Byte](1024 * 1024)
+                        (0 to (McpSkillEntry.MaximumTotalBytes / block.length).toInt).foreach(_ => out.write(block))
+                        out.closeEntry()
+                        out.putNextEntry(java.util.jar.JarEntry("META-INF/skills/acme/small/SKILL.md"))
+                        out.write("---\nname: small\ndescription: Small.\n---\n".getBytes(StandardCharsets.UTF_8))
+                        out.closeEntry()
+                      }
+                      file
+                    }
+            size <- ZIO.attemptBlocking(Files.size(jar))
+            jars <- McpSkillsJars.load(Chunk(jar))
+          yield assertTrue(
+            size < 1024 * 1024,
+            jars.entries.map(_.uri.value) == Chunk("skill://acme/small/SKILL.md"),
+            jars.skipped.map(_.path) == Chunk("META-INF/skills/acme/zeros/SKILL.md"),
+          )
+      ,
+      test("deeply nested frontmatter is refused, not a stack overflow"):
+        def nested(yaml: String) = McpSkillsJars.parseFrontmatter(s"---\nname: x\ndescription: d\nk: $yaml\n---\n")
+        assertTrue(
+          nested("[" * 2000 + "]" * 2000).isLeft,
+          nested("{a: " * 2000 + "1" + "}" * 2000).isLeft,
+          McpSkillsJars.parseFrontmatter("---\n" + "- " * 20000 + "x\n---\n").isLeft,
+          nested("[" * 10 + "]" * 10).isRight,
+        )
+      ,
       test("frontmatter parsing rejects missing and unterminated blocks"):
         assertTrue(
           McpSkillsJars.parseFrontmatter("# no frontmatter").isLeft,
