@@ -38,6 +38,10 @@ libraryDependencies ++= Seq(
   "dev.zio" %% "zio-test"           % zioVersion % Test,
   "dev.zio" %% "zio-test-sbt"       % zioVersion % Test,
   "dev.zio" %% "zio-test-magnolia"  % zioVersion % Test,
+  // Random values of any Schema, for checking JsonSchemaGen against the codec (JsonSchemaCodecSpec).
+  "dev.zio" %% "zio-schema-zio-test" % "1.9.2" % Test,
+  // A JSON Schema validator (2020-12), for checking JsonSchemaGen's schemas against the codec's JSON.
+  "com.networknt" % "json-schema-validator" % "3.0.9" % Test,
 
   "org.testcontainers" % "testcontainers" % "2.0.5" % Test,
 

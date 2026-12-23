@@ -44,6 +44,13 @@ object Main extends ZIOAppDefault:
 
 Tools are the primary way to expose functionality to MCP clients. Define input types as case classes with `derives Schema`, and the library generates JSON Schema automatically.
 
+The generated `inputSchema` and `outputSchema` describe the JSON zio-schema's codec writes and reads, so a client that
+builds its input from the schema is understood and one that checks results against it (Claude Code does) accepts
+them. An enum of plain cases is a string; any other enum's case is wrapped in its name (`{"Circle": {"radius": 1}}`),
+or named by a field with `@discriminatorName("type")`, or bare with `@noDiscriminator`. `@caseName`, `@fieldName`,
+`@transientCase`, `@transientField`, `@optionalField` and `@fieldDefaultValue` are followed, and a recursive type is
+defined once under `$defs`. `JsonSchemaCodecSpec` checks random values of each shape against their schema.
+
 ### handle — Typed Input/Output
 
 The `handle` method has overloads for common cases. Type parameters are inferred where possible.
