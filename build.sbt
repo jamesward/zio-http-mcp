@@ -20,7 +20,7 @@ val zioVersion = "2.1.28"
 
 libraryDependencies ++= Seq(
   "dev.zio" %% "zio"                   % zioVersion,
-  "dev.zio" %% "zio-http"              % "3.12.0",
+  "dev.zio" %% "zio-http"              % "3.12.1",
   "dev.zio" %% "zio-schema-derivation" % "1.9.2",
   "dev.zio" %% "zio-schema-json"       % "1.9.2",
   // Subprocesses for the stdio client transport.
@@ -50,9 +50,9 @@ libraryDependencies ++= Seq(
 
   // kpavlov/tachyon — a standalone pure-Java MCP server runtime, used as a
   // third-party interop target for cross-version negotiation tests.
-  "dev.tachyonmcp" % "tachyon-core" % "1.1.0" % Test,
+  "dev.tachyonmcp" % "tachyon-core" % "1.1.1" % Test,
   // tachyon's SEP-2663 Tasks extension, for task interop with our client.
-  "dev.tachyonmcp" % "tachyon-extensions-tasks" % "1.1.0" % Test,
+  "dev.tachyonmcp" % "tachyon-extensions-tasks" % "1.1.1" % Test,
 
   // Real SkillsJars (https://skillsjars.com) on the test classpath for McpSkillsJarsSpec.
   "com.skillsjars" % "anthropics__skills__pdf"              % "2026_02_25-3d59511" % Test,
@@ -126,4 +126,4 @@ ThisBuild / versionScheme := Some("semver-spec")
 // SkillsJars: extract agent Skills with `./sbta extractSkillsJars`
 skillsJarsOutputDir := Some(file(".kiro/skills"))
 
-libraryDependencies += "com.jamesward" % "skills" % "0.0.33" % Skills
+libraryDependencies += "com.jamesward" % "skills" % "0.0.34" % Skills
